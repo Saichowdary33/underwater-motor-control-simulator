@@ -1,16 +1,17 @@
 underwater_motor_controller:
   ros__parameters:
-
     wheel_separation: 0.40
-
     propulsor_radius: 0.10
-
     max_rpm: 300.0
-
     time_constant: 0.35
-
     publish_rate: 50.0
-
     command_timeout: 0.50
-
     max_acceleration: 500.0
+
+    # PID controller parameters
+    pid_kp: 2.0
+    pid_ki: 0.5
+    pid_kd: 0.05
+    integral_limit: 100.0
+    pid_output_limit: 300.0
+    derivative_filter: 0.1
