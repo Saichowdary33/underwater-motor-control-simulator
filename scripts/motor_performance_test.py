@@ -47,7 +47,6 @@ class MotorPerformanceTest(Node):
 
 def analyse_motor(times, actual, target, motor_name):
 
-    # Identify the interval during which the motor command was active.
     active = [
         i for i, value in enumerate(target)
         if abs(value) > 1.0
@@ -64,14 +63,15 @@ def analyse_motor(times, actual, target, motor_name):
     actual = actual[start:end]
     target = target[start:end]
 
-    # Use the final portion of the active command for target RPM.
-    final_target = statistics.mean(
-        target[-min(20, len(target)):]
-    )
+    final_target = statistics.mean(target[-min(20, len(target)):])
 
     magnitude = abs(final_target)
-    sign = 1 if final_target > 0 else -1
 
+    if magnitude < 1.0:
+        print(f'{motor_name}: Target RPM too small to analyse.')
+        return
+
+    sign = 1 if final_target > 0 else -1
     normalized = [sign * value for value in actual]
 
     def crossing_time(level):
@@ -80,7 +80,6 @@ def analyse_motor(times, actual, target, motor_name):
                 return times[i]
         return None
 
-    # Rise time: 10% to 90%.
     t10 = crossing_time(0.10)
     t90 = crossing_time(0.90)
 
@@ -90,24 +89,37 @@ def analyse_motor(times, actual, target, motor_name):
         else None
     )
 
-    # Settling time: remain within 2% of target.
     tolerance = 0.02 * magnitude
+    settling_window = 0.5
     settled_time = None
 
+    # Require continuous stability within ±2% for 0.5 seconds.
     for i in range(len(actual)):
-        if all(
-            abs(normalized[j] - magnitude) <= tolerance
-            for j in range(i, len(actual))
+
+        window_end = i
+
+        while (
+            window_end < len(actual)
+            and times[window_end] - times[i] < settling_window
         ):
+            window_end += 1
+
+        if window_end >= len(actual):
+            break
+
+        stable = all(
+            abs(normalized[j] - magnitude) <= tolerance
+            for j in range(i, window_end + 1)
+        )
+
+        if stable:
             settled_time = times[i] - times[0]
             break
 
-    # Overshoot.
     peak_actual = max(normalized)
     overshoot = max(0.0, peak_actual - magnitude)
     overshoot_percent = overshoot / magnitude * 100
 
-    # Steady-state performance.
     final_actual = statistics.mean(
         actual[-min(20, len(actual)):]
     )
@@ -130,10 +142,7 @@ def analyse_motor(times, actual, target, motor_name):
         print('Rise time: Not reached')
 
     if settled_time is not None:
-        print(
-            f'Settling time (±2%): '
-            f'{settled_time:.3f} seconds'
-        )
+        print(f'Settling time (±2%, 0.5s window): {settled_time:.3f} seconds')
     else:
         print('Settling time: Not settled during command')
 
