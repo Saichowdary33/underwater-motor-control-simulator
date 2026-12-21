@@ -1,22 +1,19 @@
 import math
 import time
 
+from geometry_msgs.msg import Twist
 import rclpy
 from rclpy.node import Node
-
-from geometry_msgs.msg import Twist
 from std_msgs.msg import Float32, Float32MultiArray
 
 
 def clamp(value, minimum, maximum):
+    """Limit a value within the specified range."""
     return max(minimum, min(value, maximum))
 
 
 def velocity_to_rpm(linear_x, angular_z, separation, radius):
-    """
-    Convert linear and angular velocity into left and right motor RPM.
-    """
-
+    """Convert linear and angular velocity into motor RPM."""
     left_velocity = linear_x - (angular_z * separation / 2.0)
     right_velocity = linear_x + (angular_z * separation / 2.0)
 
@@ -33,34 +30,45 @@ class MotorController(Node):
     def __init__(self):
         super().__init__('underwater_motor_controller')
 
-        # Motor configuration
+        # Motor configuration parameters
         self.declare_parameter('wheel_separation', 0.40)
         self.declare_parameter('propulsor_radius', 0.10)
         self.declare_parameter('max_rpm', 300.0)
         self.declare_parameter('time_constant', 0.35)
         self.declare_parameter('publish_rate', 50.0)
         self.declare_parameter('command_timeout', 0.50)
+        self.declare_parameter('max_acceleration', 500.0)
 
+        # Read configuration parameters
         self.separation = float(
             self.get_parameter('wheel_separation').value
         )
+
         self.radius = float(
             self.get_parameter('propulsor_radius').value
         )
+
         self.max_rpm = float(
             self.get_parameter('max_rpm').value
         )
+
         self.time_constant = float(
             self.get_parameter('time_constant').value
         )
+
         self.publish_rate = float(
             self.get_parameter('publish_rate').value
         )
+
         self.command_timeout = float(
             self.get_parameter('command_timeout').value
         )
 
-        # Validate configuration
+        self.max_acceleration = float(
+            self.get_parameter('max_acceleration').value
+        )
+
+        # Validate parameters
         if self.separation <= 0 or self.radius <= 0:
             raise ValueError('Separation and radius must be positive')
 
@@ -70,7 +78,10 @@ class MotorController(Node):
         if self.publish_rate <= 0 or self.command_timeout <= 0:
             raise ValueError('Publish rate and timeout must be positive')
 
-        # Motor state
+        if self.max_acceleration <= 0:
+            raise ValueError('Maximum acceleration must be positive')
+
+        # Motor states
         self.target_left_rpm = 0.0
         self.target_right_rpm = 0.0
 
@@ -80,7 +91,7 @@ class MotorController(Node):
         self.last_command_time = time.monotonic()
         self.last_update_time = time.monotonic()
 
-        # Subscriber
+        # Subscribe to velocity commands
         self.cmd_sub = self.create_subscription(
             Twist,
             '/cmd_vel',
@@ -88,7 +99,7 @@ class MotorController(Node):
             10
         )
 
-        # Publishers
+        # Individual motor RPM publishers
         self.left_pub = self.create_publisher(
             Float32,
             '/motor/left_rpm',
@@ -101,6 +112,7 @@ class MotorController(Node):
             10
         )
 
+        # Combined motor telemetry publisher
         self.telemetry_pub = self.create_publisher(
             Float32MultiArray,
             '/motor/telemetry',
@@ -119,13 +131,18 @@ class MotorController(Node):
 
         self.get_logger().info('Listening to /cmd_vel')
         self.get_logger().info('Publishing motor RPM telemetry')
+        self.get_logger().info(
+            f'Maximum motor RPM: {self.max_rpm}'
+        )
+        self.get_logger().info(
+            f'Maximum acceleration: {self.max_acceleration} RPM/s'
+        )
 
     def cmd_vel_callback(self, msg):
-
+        """Convert incoming velocity commands into motor RPM."""
         linear_velocity = msg.linear.x
         angular_velocity = msg.angular.z
 
-        # Convert velocity to RPM
         left_rpm, right_rpm = velocity_to_rpm(
             linear_velocity,
             angular_velocity,
@@ -133,7 +150,7 @@ class MotorController(Node):
             self.radius
         )
 
-        # Apply motor RPM limits
+        # Apply maximum RPM limits
         self.target_left_rpm = clamp(
             left_rpm, -self.max_rpm, self.max_rpm
         )
@@ -145,13 +162,17 @@ class MotorController(Node):
         self.last_command_time = time.monotonic()
 
     def update_motors(self):
-
+        """Simulate motor response and publish RPM telemetry."""
         current_time = time.monotonic()
 
-        dt = max(0.0, current_time - self.last_update_time)
+        dt = max(
+            0.0,
+            current_time - self.last_update_time
+        )
+
         self.last_update_time = current_time
 
-        # Stop targets if velocity commands time out
+        # Stop motors if command timeout is exceeded
         if current_time - self.last_command_time > self.command_timeout:
             self.target_left_rpm = 0.0
             self.target_right_rpm = 0.0
@@ -159,13 +180,33 @@ class MotorController(Node):
         # First-order motor response model
         alpha = 1.0 - math.exp(-dt / self.time_constant)
 
-        self.actual_left_rpm += alpha * (
+        # Maximum RPM change allowed per update
+        max_rpm_change = self.max_acceleration * dt
+
+        left_change = alpha * (
             self.target_left_rpm - self.actual_left_rpm
         )
 
-        self.actual_right_rpm += alpha * (
+        right_change = alpha * (
             self.target_right_rpm - self.actual_right_rpm
         )
+
+        # Apply acceleration and deceleration limits
+        left_change = clamp(
+            left_change,
+            -max_rpm_change,
+            max_rpm_change
+        )
+
+        right_change = clamp(
+            right_change,
+            -max_rpm_change,
+            max_rpm_change
+        )
+
+        # Update actual motor RPM
+        self.actual_left_rpm += left_change
+        self.actual_right_rpm += right_change
 
         # Left motor telemetry
         left_msg = Float32()
@@ -186,13 +227,14 @@ class MotorController(Node):
             float(self.target_right_rpm)
         ]
 
+        # Publish telemetry
         self.left_pub.publish(left_msg)
         self.right_pub.publish(right_msg)
         self.telemetry_pub.publish(telemetry_msg)
 
 
 def main(args=None):
-
+    """Start the ROS 2 motor controller node."""
     rclpy.init(args=args)
 
     node = MotorController()

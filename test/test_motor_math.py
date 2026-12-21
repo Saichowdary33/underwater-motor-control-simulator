@@ -1,6 +1,6 @@
 import math
 
-from underwater_motor_sim.motor_controller import velocity_to_rpm, clamp
+from underwater_motor_sim.motor_controller import clamp, velocity_to_rpm
 
 
 def test_zero_velocity():

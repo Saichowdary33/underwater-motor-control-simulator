@@ -12,3 +12,5 @@ underwater_motor_controller:
     publish_rate: 50.0
 
     command_timeout: 0.50
+
+    max_acceleration: 500.0
